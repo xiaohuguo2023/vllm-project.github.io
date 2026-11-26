@@ -49,13 +49,9 @@ We use three models to set performance bounds:
 - **Collective latency and bandwidth:** Separate startup and synchronization latency, data-transfer time, and time spent waiting for other ranks or host progress. Bandwidth matters more for large prefill messages, while latency dominates tiny decode messages.
 - **Host timeline and control experiments:** Diagnose host dispatch gaps by comparing GPU time with end-to-end time, repeated runs, captured and eager paths, CPU placement, and per-rank arrival times.
 
-<p align="center"><img src="/assets/figures/2026-11-02-when-the-trace-blamed-all-reduce/workflow.png" alt="Flow diagram of the five-step loop Measure, Bound, Falsify, Fix, Re-profile, with the Bound step expanding into three bounding models: kernel Roofline, collective latency-bandwidth, and host timeline with control experiments" width="80%"></p>
-
-*The Bound step uses three models, each for a different mechanism. The Roofline model applies to kernels, the latency-bandwidth model applies to collectives, and host dispatch stalls require controlled comparisons because they have no useful GPU ceiling. The collective model was critical here because the profiler range includes wait time. A long collective range therefore does not show that the interconnect was busy for the entire interval. After one bottleneck is fixed, re-profiling reveals the next mechanism and the model needed to analyze it.*
-
 ## When the profiling trace blamed all-reduce
 
-This figure shows the initial hypothesis that the later analysis disproved. The mismatch was clearer in our first TP8 prefill traces. The collective ranges accounted for roughly half of the profiled step, and the slowest rank spent about twice as long there as the fastest, corresponding to approximately 61% cross-rank imbalance.
+The figure below shows the initial hypothesis that the later analysis disproved. The mismatch was clearer in our first TP8 prefill traces. The collective ranges accounted for roughly half of the profiled step, and the slowest rank spent about twice as long there as the fastest, corresponding to approximately 61% cross-rank imbalance.
 
 We nearly started rewriting the all-reduce. Before doing that, we estimated the expected transfer time from the payload size and bandwidth.
 
@@ -209,12 +205,6 @@ The optimizations interact, so their gains should not be added. Each change is e
 | Grouped-GEMM tuning | Kernel dispatch and hot shapes | Better gfx950 tile/stage choices; quantifying the standalone full-sweep contribution requires raw ablation data |
 | Swizzle gate | 28 TP4/TP8 cells | Strided layout won 23 cells; up to 19% on selected 1K/1K cells |
 | Full stack | 32 sweep cells with a published counterpart | 1.63x decode-heavy geomean; 1.53x prefill-heavy geomean; up to 2.3-2.4x on individual cells |
-
-<p align="center"><img src="/assets/figures/2026-11-02-when-the-trace-blamed-all-reduce/ablation.png" alt="Ablation of the gpt-oss-120B W4A8 MI355X stack, split into three panels by metric: a cumulative profiled-window waterfall, separately measured changes as cards, and the end-to-end 32-cell throughput sweep" width="80%"></p>
-
-*The panels use three different metrics; do not multiply or add their values. **Left:** cumulative bottleneck-rank time in the same profiled TP8 prefill window, with each step applied after the previous one. **Right:** changes measured independently in their own configurations. Cards distinguish these results from the cumulative bars. **Bottom:** the only end-to-end measurement, comparing total token throughput with the previously published MI355X-vLLM results for the 32 of 56 sweep cells that have a published counterpart. The outlined bar marks the cell closest to the decode-heavy geometric mean. No single cell was measured as a per-stage serving-throughput ladder, so the left panel reports profiled-window time rather than tokens per second.*
-
-The generation script and its input data are included with the article: [`make_ablation.py`](/assets/figures/2026-11-02-when-the-trace-blamed-all-reduce/make_ablation.py) and [`ablation_fullsweep.csv`](/assets/figures/2026-11-02-when-the-trace-blamed-all-reduce/ablation_fullsweep.csv).
 
 ---
 
