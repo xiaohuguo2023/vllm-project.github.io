@@ -1,9 +1,9 @@
 ---
 layout: post
-title: "When the Trace Blamed All-Reduce: A Bound-Driven vLLM Investigation on AMD MI355X"
+title: "When the Trace Blamed All-Reduce: Checking a Profiler Against Physical Bounds in vLLM"
 date: '2026-11-02'
 author: AMD
-summary: "How profiling, communication bounds, and Roofline analysis exposed host-side stalls, then guided HIP graph and W4A8 MoE optimizations for vLLM on AMD Instinct MI355X."
+summary: "A gpt-oss-120b case study: a trace blamed all-reduce, a transfer bound showed the bytes could not explain the delay, and the real causes were graph capture and the MoE GEMM."
 image: /assets/figures/2026-11-02-when-the-trace-blamed-all-reduce/fig_roofline.png
 math: true
 tags:
@@ -13,41 +13,33 @@ tags:
   - moe
 ---
 
-A TP8 `rocprof` trace suggested that QuickReduce was taking about half of the prefill time. This made all-reduce look like the main bottleneck.
+We almost rewrote the all-reduce in vLLM. A TP8 `rocprof` trace showed QuickReduce in about half of the prefill time, so the collective looked like the main bottleneck. One calculation stopped us. The data transfer could take roughly 0.16-0.26 ms, and the trace showed a 7.81 ms delay between ranks. The collective was not slow. It was waiting.
 
-Before changing the collective, we checked how long the data transfer should take. The all-reduce moved about 39 MB of estimated wire traffic, which should take roughly 0.16-0.26 ms at the measured bandwidth. However, the trace showed a 7.81 ms delay between ranks. Most of that time was therefore spent waiting, not transferring data.
+A profiler shows where the time went. It does not show why. This post follows that gap from the trace to the real causes.
 
-Repeated runs confirmed that the problem was outside GPU computation. GPU compute time varied by less than 0.7%, but throughput dropped from 53.3 to 42.9 requests/s. Incomplete HIP graph capture and CPU contention created GPU idle bubbles lasting 130-160 ms.
+The wait came from the host. Incomplete HIP graph capture and CPU contention left the GPUs idle for 130-160 ms at a time. With that fixed, a new profile showed the real GPU bottleneck: the W4A8 grouped MoE GEMM. Roofline analysis then showed what to tune for decode and what to tune for prefill.
 
-We replaced unstable kernel paths with AITER kernels and captured more serving shapes in HIP graphs. This removed the large host stalls. After re-profiling, the main GPU bottleneck was the W4A8 grouped MoE GEMM. Roofline analysis showed that decode was limited mainly by HBM bandwidth, while prefill had more room to improve compute efficiency.
+Over the 32 benchmark cells that have a published baseline, the complete set of changes improved geometric-mean throughput by 1.63x for decode-heavy traffic and 1.53x for prefill-heavy traffic.
 
-Across the matched benchmark cells, the complete set of changes improved geometric-mean throughput by 1.63x for decode-heavy traffic and 1.53x for prefill-heavy traffic. The best individual cells improved by 2.3-2.4x.
-
-The main lesson is a workflow that developers can reuse:
+The part that you can reuse on other models and accelerators is the workflow:
 
 > **Profile -> Bound -> Evaluate -> Fix -> Re-profile**
 
-A long all-reduce range does not prove that all-reduce is the bottleneck. It may include peer waits, host dispatch delays, or skew from earlier kernels—not just data transfer.
-
-[`gpt-oss-120b`](https://openai.com/index/introducing-gpt-oss/) shows this distinction clearly. The model has 36 layers, 128 experts, and activates four experts per token. The AMD checkpoint used here stores MoE weights in MXFP4 and uses FP8 activations, which we refer to as W4A8. In serving, this creates two different operating regimes:
-
-- **Decode:** Each expert receives few tokens. Large expert weights are streamed from HBM with little reuse, so arithmetic intensity is low and the expert GEMM is memory-bandwidth-bound.
-- **Prefill:** Many tokens reuse each weight tile. Arithmetic intensity rises, and the same expert GEMM can become compute-bound.
-- **Tensor parallelism:** Each layer also contains blocking collectives. Decode executes about 73 small all-reduces per token step, making synchronization latency visible even when the payload is tiny.
-- **Higher TP:** Sharding reduces the per-GPU contraction dimension. That can make GEMMs less efficient, increase padding overhead, and change which memory layout wins.
-
-A single trace therefore exposes host scheduling, collectives, memory bandwidth, matrix throughput, padding, and kernel dispatch.
+> [!NOTE]
+> **Why gpt-oss-120b?** This post is a systems case study, not a model recommendation. We use gpt-oss-120b because one workload exposes several common inference bottlenecks at once: low-intensity decode GEMMs, high-intensity prefill GEMMs, many small tensor-parallel collectives, shape-dependent graph capture, and small-K scaling at higher tensor parallelism. The method is meant to transfer to other models and accelerators.
 
 <p align="center"><img src="/assets/figures/2026-11-02-when-the-trace-blamed-all-reduce/hero-trace-vs-bound.png" alt="Left: per-rank all-reduce kernel duration at one TP8 prefill all-reduce, showing seven ranks at about 8 ms and rank 0 at 0.17 ms. Right: the same duration compared on a log axis against bytes-on-the-wire, cross-rank wait, and the host-side stall" width="80%"></p>
 
-*The profiler correctly shows that these ranks spend about 8 ms inside the all-reduce. The left panel shows one measured all-reduce site (TP8 prefill, iteration 8, layer 1, phase 0, stock-Triton baseline). Seven ranks arrive early and block, while rank 0 finishes upstream host work and passes through in 0.17 ms. The right panel compares that duration with three possible explanations. Only the green band represents data movement, and it is roughly two orders of magnitude smaller than the other two. The panel combines three types of data. The wire band is an analytic bound for 39 MB of two-pass BF16 traffic at 150-240 GB/s effective, plus one 0.22 ms measurement taken after all eight ranks arrived. The blue band is the measured cross-rank spread at this site. The red band is the separately observed `_fused_add_rmsnorm_pad` host stall, which affects all eight ranks instead of staggering them. The stalled rank and iteration vary across runs, but the host stall does not.*
+*One measured TP8 prefill all-reduce site. Seven ranks arrive early and wait about 8 ms, while rank 0 arrives last and passes through in 0.17 ms. On the right, only the green band is data movement: an analytic bound for 39 MB of two-pass BF16 traffic at 150-240 GB/s. It is about two orders of magnitude smaller than the cross-rank wait (blue) and the separately observed host stall (red).*
 
 The generation script and its input data are included with the article: [`make_hero_attribution.py`](/assets/figures/2026-11-02-when-the-trace-blamed-all-reduce/make_hero_attribution.py) and [`iter8_l1p0_per_rank_ar.csv`](/assets/figures/2026-11-02-when-the-trace-blamed-all-reduce/iter8_l1p0_per_rank_ar.csv).
 
 
 ## Experimental settings
 
-In our experiments, we used a single node with eight [AMD Instinct MI355X](https://www.amd.com/en/products/accelerators/instinct/mi350/mi355x.html) GPUs. The benchmark covered TP1, TP2, TP4, and TP8 at concurrency levels from 4 to 256, with ISL/OSL as 1K/1K and 1K/8K. Regarding profiling, we collected full `rocprof` traces at TP4 and TP8, including per-rank GPU and host timelines. We report cross-platform B200 numbers only in the appendix and treat them as a dated software snapshot, not as a general statement about either platform. 
+The model is [`gpt-oss-120b`](https://openai.com/index/introducing-gpt-oss/): 36 layers, 128 experts, and four active experts per token. The AMD checkpoint stores MoE weights in MXFP4 and uses FP8 activations, which we refer to as W4A8.
+
+In our experiments, we used a single node with eight [AMD Instinct MI355X](https://www.amd.com/en/products/accelerators/instinct/mi350/mi355x.html) GPUs. The benchmark covered TP1, TP2, TP4, and TP8 at concurrency levels from 4 to 256, with ISL/OSL as 1K/1K and 8K/1K. Regarding profiling, we collected full `rocprof` traces at TP4 and TP8, including per-rank GPU and host timelines. We report cross-platform B200 numbers only in the appendix and treat them as a dated software snapshot, not as a general statement about either platform. 
 
 ### Roofline analysis models
 
@@ -132,7 +124,7 @@ The plot is a **specification Roofline with measured kernel points**; it does no
 
 At high `M`, representative of prefill modelled arithmetic intensity rose to approximately **680 FLOP/byte**. In this model, the point sits just beyond the 625 FLOP/byte specification ridge. the representative of prefill measured throughput was **1.19 PFLOP/s**, about **24% of the 5.0 PFLOP/s specification compute roof**.
 
-This does not prove that every production prefill shape is unambiguously compute-bound: routing balance, padding, metadata, and TP-specific short-K shapes can move the operating point. It does show that the large-M TP1 kernel sweep has substantially more compute headroom than the decode regime. Tile shape, pipeline stages, occupancy, scale handling, and short-K behavior are therefore worth tuning.
+This does not prove that every production prefill shape is unambiguously compute-bound: routing balance, padding, metadata, and TP-specific small-K shapes can move the operating point. It does show that the large-M TP1 kernel sweep has substantially more compute headroom than the decode regime. Tile shape, pipeline stages, occupancy, scale handling, and small-K behavior are therefore worth tuning.
 
 ### Optimization 1: tune grouped GEMM by serving shape
 
@@ -148,7 +140,7 @@ CDNA4 can use a swizzled MX-scale layout that is efficient for some shapes. Swiz
 - **TP4:** K = 720
 - **TP8:** K = 360
 
-At those short K values, padding to the block size required by the swizzled path can cost more than the layout saves. After retuning both paths, the plain strided layout won **23 of 28** TP4/TP8 benchmark cells and improved selected decode-heavy 1K/1K cells by as much as **19%**. The swizzled path remained useful for TP1/TP2 and in a small high-concurrency prefill corner.
+At those small K values, padding to the block size required by the swizzled path can cost more than the layout saves. After retuning both paths, the plain strided layout won **23 of 28** TP4/TP8 benchmark cells and improved selected decode-heavy 1K/1K cells by as much as **19%**. The swizzled path remained useful for TP1/TP2 and in a small high-concurrency prefill corner.
 
 The vLLM gate therefore selects:
 
@@ -165,6 +157,26 @@ Both the weight-load layout and kernel argument use the same `should_use_cdna4_m
 
 The generation script and its input data are included with the article: [`make_swizzle_gate.py`](/assets/figures/2026-11-02-when-the-trace-blamed-all-reduce/make_swizzle_gate.py) and [`swizzle_ab_28cell.csv`](/assets/figures/2026-11-02-when-the-trace-blamed-all-reduce/swizzle_ab_28cell.csv).
 
+
+## What a higher TP degree costs: smaller K and more padding
+
+Tensor parallelism shards the contraction dimension of the MoE down-projection: K = 2880/TP, so K is 720 at TP4 and 360 at TP8. A kernel processes K in blocks of `BLOCK_K` and pads K up to a whole number of blocks. The padded elements are work that the GPU performs and then discards.
+
+- **Padding grows as K shrinks.** At TP8, the swizzled layout pads K = 360 to 512, so 152 elements of every pass are padding. The strided layout pads it to 384, so 24 elements are padding. This is why the gate selects the strided layout at TP4 and TP8.
+- **A smaller K gives each launch less work.** The matrix hardware is then used less efficiently. From TP4 to TP8, the expert GEMMs reached only about **61% strong-scaling efficiency**.
+
+Two other costs do not shrink when GPUs are added:
+
+- **The router GEMM is replicated, not sharded.** At TP8 it moved to a two-pass split-K path and rose from roughly **200 us to 411 us**.
+- **The collective gains a stage.** TP8 uses a two-stage all-reduce. That adds a fixed cost to each of roughly 73 collectives per token step.
+
+In the representative trace, the MoE block took **4,363 us at TP4 and 4,466 us at TP8**, about 2.4% slower. End to end, TP4 is better at low concurrency and TP8 is better at high concurrency.
+
+<p align="center"><img src="/assets/figures/2026-11-02-when-the-trace-blamed-all-reduce/tp4-tp8-crossover.png" alt="TP4 and TP8 output token throughput versus concurrency for both request shapes, with the TP8/TP4 ratio below" width="80%"></p>
+
+*TP4 versus TP8 across the concurrency ladder in the same 56-cell sweep. At concurrency 4, TP8 trails on both shapes: 0.93x on 1K/1K and 0.95x on 8K/1K. It crosses over between concurrency 4 and 8, then reaches 1.12x on 1K/1K and 1.28x on 8K/1K at concurrency 256.*
+
+There is no universal best tensor-parallel degree. Choose it from the request distribution and the latency target.
 
 ## What changed in vLLM and AITER
 
@@ -196,7 +208,7 @@ The optimizations interact, so their gains should not be added. Each change is e
 | Wider graph capture | Repeated TP8 runs | Residual imbalance reduced to 6-12%; 130-160 ms stalls removed |
 | Grouped-GEMM tuning | Kernel dispatch and hot shapes | Better gfx950 tile/stage choices; quantifying the standalone full-sweep contribution requires raw ablation data |
 | Swizzle gate | 28 TP4/TP8 cells | Strided layout won 23 cells; up to 19% on selected 1K/1K cells |
-| Full stack | 56-cell serving sweep | 1.63x decode-heavy geomean; 1.53x prefill-heavy geomean; up to 2.3-2.4x on individual cells |
+| Full stack | 32 sweep cells with a published counterpart | 1.63x decode-heavy geomean; 1.53x prefill-heavy geomean; up to 2.3-2.4x on individual cells |
 
 <p align="center"><img src="/assets/figures/2026-11-02-when-the-trace-blamed-all-reduce/ablation.png" alt="Ablation of the gpt-oss-120B W4A8 MI355X stack, split into three panels by metric: a cumulative profiled-window waterfall, separately measured changes as cards, and the end-to-end 32-cell throughput sweep" width="80%"></p>
 
@@ -210,7 +222,7 @@ The generation script and its input data are included with the article: [`make_a
 
 We evaluated TP1, TP2, TP4, and TP8 over concurrency 4-256 for two request shapes, producing 56 matched cells. Every run started from a cold cache with matched input and output lengths.
 
-Against the previously published MI355X-vLLM results on the same serving harness, the optimized stack delivered:
+Against the previously published MI355X-vLLM results, over the 32 cells that have a published counterpart, the optimized stack delivered:
 
 - **1.63x geometric-mean throughput improvement** on decode-heavy 1K/1K traffic;
 - **1.53x geometric-mean throughput improvement** on prefill-heavy 8K/1K traffic;
