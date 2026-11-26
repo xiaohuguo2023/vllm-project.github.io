@@ -21,9 +21,7 @@ The wait came from the host. Incomplete HIP graph capture and CPU contention lef
 
 Over the 32 benchmark cells that have a published baseline, the complete set of changes improved geometric-mean throughput by 1.63x for decode-heavy traffic and 1.53x for prefill-heavy traffic.
 
-The part that you can reuse on other models and accelerators is the workflow:
-
-> **Profile -> Bound -> Evaluate -> Fix -> Re-profile**
+The part that you can reuse is one check: a roofline for the kernel that the trace blames. The input shape gives the data volume, and the data volume and the bandwidth give the shortest time that the kernel can take. For an all-reduce, that is the payload on the links divided by the link bandwidth. If this roofline is far below the measured time, the range is mostly waiting, and the cause is somewhere else.
 
 > [!NOTE]
 > **Why gpt-oss-120b?** This post is a systems case study, not a model recommendation. We use gpt-oss-120b because one workload exposes several common inference bottlenecks at once: low-intensity decode GEMMs, high-intensity prefill GEMMs, many small tensor-parallel collectives, shape-dependent graph capture, and small-K scaling at higher tensor parallelism. The method is meant to transfer to other models and accelerators.
@@ -305,9 +303,9 @@ The sequence matters more than any single kernel change.
 - **Controlled experiments establish the cause.**
 - **Re-profiling reveals the next bottleneck.**
 
-The combined vLLM and AITER changes improved the MI355X serving sweep by 1.63x geometric mean on decode-heavy traffic and 1.53x on prefill-heavy traffic, with all changes upstreamed or represented by upstream work. More importantly, the investigation produced a reusable method for the next model, the next kernel, and the next accelerator:
+The combined vLLM and AITER changes improved the MI355X serving sweep by 1.63x geometric mean on decode-heavy traffic and 1.53x on prefill-heavy traffic, with all changes upstreamed or represented by upstream work. More importantly, the investigation left one habit for the next model, the next kernel, and the next accelerator:
 
-> **Profile. Bound. Evaluate. Fix. Re-profile.**
+> **Before you optimize the kernel that the trace blames, calculate its roofline.**
 
 ---
 
