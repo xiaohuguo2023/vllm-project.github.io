@@ -223,7 +223,8 @@ These are full-stack results. They combine more complete graph capture, stable A
 
 ### Accuracy
 
-Under the same evaluation configuration, the optimized serving path showed no accuracy regression relative to the unoptimized path.
+<!-- Under the same evaluation configuration, the optimized serving path showed no accuracy regression relative to the unoptimized path. -->
+AMD's optimized serving path delivered higher performance while maintaining accuracy comparable to the baseline configuration under the same evaluation conditions.
 
 We publish the evaluation manifest instead of only a headline score. Reproducing a GSM8K result requires the evaluator, metric definition, decoding parameters, and sample count:
 
