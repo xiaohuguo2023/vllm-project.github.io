@@ -132,7 +132,7 @@ def draw_heatmap(ax, cells: dict) -> tuple[int, int, int]:
                         connectionstyle="arc3,rad=-0.22"),
         annotation_clip=False, zorder=6,
     )
-    ax.text(-1.38, 0.5, "decode-heavy:\nevery cell lost", rotation=90,
+    ax.text(-1.38, 0.5, "decode-heavy:\nevery test config lost", rotation=90,
             fontsize=9.5, color="0.30", ha="center", va="center")
 
     cbar = ax.figure.colorbar(im, ax=ax, pad=0.015, fraction=0.030)
@@ -226,7 +226,7 @@ def main() -> None:
 
     ax.set_title(
         "Retuning Both Paths, the Plain Strided Layout Wins Almost Everywhere\n"
-        "gpt-oss-120B W4A8, MI355X, 28 TP4/TP8 serving cells, cold-cache parity\n"
+        "gpt-oss-120B W4A8, MI355X, 28 TP4/TP8 test configs, cold-cache parity\n"
         f"strided wins {strided_wins}, swizzled wins {swizzle_wins}, "
         f"{ties} within noise",
         fontsize=12.5, pad=14,

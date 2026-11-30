@@ -133,7 +133,7 @@ def main() -> None:
 
     fig.suptitle(
         "TP8 Only Overtakes TP4 Above a Concurrency Threshold\n"
-        "gpt-oss-120B W4A8, MI355X, 56-cell serving sweep; shaded region is where TP4 wins",
+        "gpt-oss-120B W4A8, MI355X, 56-config serving sweep; shaded region is where TP4 wins",
         fontsize=13, y=0.985,
     )
     fig.savefig(args.output_dir / "tp4-tp8-crossover.png", dpi=args.dpi,

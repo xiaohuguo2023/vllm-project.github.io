@@ -17,9 +17,9 @@ We nearly rewrote the all-reduce implementation in vLLM when a TP8 `rocprof` tra
 
 The delay actually originated on the host side. Incomplete HIP graph capture and CPU contention caused the GPUs to remain idle for 130–160 ms at a time. After resolving this issue, a new profile revealed the actual GPU bottleneck: the W4A8 grouped MoE GEMM. Roofline analysis then helped identify the key optimization opportunities for both decode and prefill.
 
-Over the 32 benchmark cells that have a published baseline, the combined optimizations improved geometric-mean throughput by 1.63× for decode-heavy workloads and 1.53× for prefill-heavy workloads.
+Compared with the MI355X vLLM results that the InferenceX dashboard published before this work, the combined optimizations improved geometric-mean throughput by 1.63× for decode-heavy workloads and 1.48× for prefill-heavy workloads. The comparison covers the 32 test configs for which the dashboard has a result.
 
-The lesson extends beyond this model. A profiling trace shows where the time is spent, but it does not show why. This post demonstrates how we bridge the gap between the profiling trace and the real causes through roof analysis.
+The lesson extends beyond this model. A profiling trace shows where the time is spent, but it does not show why. This post demonstrates how we bridge the gap between the profiling trace and the real causes through roofline analysis.
 
 > [!NOTE]
 > **Why gpt-oss-120b?** This post is a systems case study, not a model recommendation. We use gpt-oss-120b because one workload exposes several common inference bottlenecks at once: low-intensity decode GEMMs, high-intensity prefill GEMMs, many small tensor-parallel collectives, shape-dependent graph capture, and small-K scaling at higher tensor parallelism. The method is meant to transfer to other models and accelerators.
@@ -108,13 +108,13 @@ Once the host-side noise was removed, the largest GPU block became clear: the gr
 
 Figure 4 combines **measured tuned-kernel times** with **modelled arithmetic intensity**. The y-axis comes from the best measured `best_us` value for each TensorAtlas W4A8 MoE-GEMM shape. The x-axis is calculated by the supplied script rather than measured from HBM counters.
 
-The plot is a **specification Roofline with measured kernel points**; it does not measure HBM traffic directly. At low `M`, routing collisions could activate fewer experts than the upper-bound model assumes, shifting the point to the right. The decode conclusion still holds because the point remains far below the 625 FLOP/byte specification ridge, but the exact arithmetic-intensity value is not a hardware-counter measurement. Because the result is close to the bandwidth roof, faster arithmetic alone cannot create a large gain. Decode optimization should focus on reducing bytes, improving memory access, avoiding padding, and removing latency around the GEMM.
+The plot is a **specification Roofline with measured kernel points**; it does not measure HBM traffic directly. At low `M`, routing collisions could activate fewer experts than the upper-bound model assumes, shifting the point to the right. The decode conclusion still holds because the point remains far below the 625 FLOP/byte specification ridge, but the exact arithmetic-intensity value is not a hardware-counter measurement. At **M = 16**, representative of decode, arithmetic intensity was approximately **3.8 FLOP/byte**, and the kernel reached about **76% of the 8 TB/s specification memory Roofline**. Because this result is close to the bandwidth roof, faster arithmetic alone cannot create a large gain. Decode optimization should focus on reducing bytes, improving memory access, avoiding padding, and removing latency around the GEMM.
 
 <p align="center"><img src="/assets/figures/2026-11-02-when-the-trace-blamed-all-reduce/fig_roofline.png" alt="W4A8 MoE GEMM specification Roofline with measured TP1 tuned-kernel points" width="80%"></p>
 
 *Figure 4: W4A8 MoE GEMM Roofline for the full-model TP1 gate/up and down shapes. The sloped 8 TB/s line and horizontal 5.0 PFLOP/s line are MI355X specification roofs; the red and blue points use measured tuned AITER kernel times. The gray FP4 and BF16 lines are context only. The x-axis follows the byte model described above.*
 
-At high `M`, representative of prefill modelled arithmetic intensity rose to approximately **680 FLOP/byte**. In this model, the point sits just beyond the 625 FLOP/byte specification ridge. the representative of prefill measured throughput was **1.19 PFLOP/s**, about **24% of the 5.0 PFLOP/s specification compute roof**.
+At high `M`, representative of prefill, the modelled arithmetic intensity rose to approximately **680 FLOP/byte**. In this model, the point sits just beyond the 625 FLOP/byte specification ridge. The measured throughput was **1.19 PFLOP/s**, about **24% of the 5.0 PFLOP/s specification compute roof**.
 
 This does not prove that every production prefill shape is unambiguously compute-bound: routing balance, padding, metadata, and TP-specific small-K shapes can move the operating point. It does show that the large-M TP1 kernel sweep has substantially more compute headroom than the decode regime. Tile shape, pipeline stages, occupancy, scale handling, and small-K behavior are therefore worth tuning.
 
@@ -132,7 +132,7 @@ CDNA4 can use a swizzled MX-scale layout that is efficient for some shapes. Swiz
 - **TP4:** K = 720
 - **TP8:** K = 360
 
-At those small K values, padding to the block size required by the swizzled path can cost more than the layout saves. After retuning both paths, the plain strided layout won **23 of 28** TP4/TP8 benchmark cells (Figure 5) and improved selected decode-heavy 1K/1K cells by as much as **19%**. The swizzled path remained useful for TP1/TP2 and in a small high-concurrency prefill corner.
+At those small K values, padding to the block size required by the swizzled path can cost more than the layout saves. After retuning both paths, the plain strided layout won **23 of 28** TP4/TP8 test configs (Figure 5) and improved selected decode-heavy 1K/1K test configs by as much as **19%**. The swizzled path remained useful for TP1/TP2 and in a small high-concurrency prefill corner.
 
 The vLLM gate therefore selects:
 
@@ -141,9 +141,9 @@ The vLLM gate therefore selects:
 
 Both the weight-load layout and kernel argument use the same `should_use_cdna4_mx_scale_swizzle()` helper. Centralizing the decision is important because a mismatch can silently corrupt the scale tensor.
 
-<p align="center"><img src="/assets/figures/2026-11-02-when-the-trace-blamed-all-reduce/swizzle-gate-heatmap.png" alt="Heatmap of swizzled versus strided MX-scale layout across 28 TP4 and TP8 serving cells, with a diagram of how the BLOCK_K constraint inflates the contraction dimension" width="80%"></p>
+<p align="center"><img src="/assets/figures/2026-11-02-when-the-trace-blamed-all-reduce/swizzle-gate-heatmap.png" alt="Heatmap of swizzled versus strided MX-scale layout across 28 TP4 and TP8 serving test configs, with a diagram of how the BLOCK_K constraint inflates the contraction dimension" width="80%"></p>
 
-*Figure 5: Each cell is a measured A/B test between the two retuned layouts. Tests used the same container image, with the vLLM torch-compile, Triton, and inductor caches purged before each cell. Treating results within 2% as ties, the strided layout wins 23 cells, the swizzled layout wins 3, and 2 are ties. Swizzling trails in all 14 decode-heavy 1K/1K cells, by as much as 18.9%. It retains an advantage only for prefill-heavy 8K/1K traffic at 128 and 256 concurrent requests.*
+*Figure 5: Each square is one test config, shown as a measured A/B test between the two retuned layouts. Tests used the same container image, with the vLLM torch-compile, Triton, and inductor caches purged before each test config. Treating results within 2% as ties, the strided layout wins 23 test configs, the swizzled layout wins 3, and 2 are ties. Swizzling trails in all 14 decode-heavy 1K/1K test configs, by as much as 18.9%. It retains an advantage only for prefill-heavy 8K/1K traffic at 128 and 256 concurrent requests.*
 
 *In Figure 5, the lower panel derives the mechanism from the two tuned dispatch JSONs. Both paths were retuned before the comparison, so this is a layout A/B at matched tuning quality, not a tuned-versus-untuned artefact. The swizzled MX-scale layout makes scale loads more efficient but requires `BLOCK_K` of at least 256. For the decode down-projection, which contracts over K = 2880/TP, that constraint is expensive: at TP8, K = 360, and the tuned swizzled entry steps a 512-element extent against the strided entry's 384, so 152 elements of every pass are masked against 24. Masked elements are work the GPU performs and discards, and here that discarded compute outweighs the scale-load saving. At TP4 both paths land on 768 and mask the same 48 elements; there the layouts differ only in the K step, 256 against 128. The gate follows the measurement: strided at TP4 and TP8, swizzled at TP1 and TP2, where it wins.*
 
@@ -166,7 +166,7 @@ In the representative trace, the MoE block took **4,363 us at TP4 and 4,466 us a
 
 <p align="center"><img src="/assets/figures/2026-11-02-when-the-trace-blamed-all-reduce/tp4-tp8-crossover.png" alt="TP4 and TP8 output token throughput versus concurrency for both request shapes, with the TP8/TP4 ratio below" width="80%"></p>
 
-*Figure 6: TP4 versus TP8 across the concurrency ladder in the same 56-cell sweep. At concurrency 4, TP8 trails on both shapes: 0.93x on 1K/1K and 0.95x on 8K/1K. It crosses over between concurrency 4 and 8, then reaches 1.12x on 1K/1K and 1.28x on 8K/1K at concurrency 256.*
+*Figure 6: TP4 versus TP8 across the concurrency ladder in the same 56-config sweep. At concurrency 4, TP8 trails on both shapes: 0.93x on 1K/1K and 0.95x on 8K/1K. It crosses over between concurrency 4 and 8, then reaches 1.12x on 1K/1K and 1.28x on 8K/1K at concurrency 256.*
 
 There is no universal best tensor-parallel degree. Choose it from the request distribution and the latency target.
 
@@ -199,31 +199,30 @@ The optimizations interact, so their gains should not be added. Each change is e
 | Stable AITER path | Same profiled window | 3.97 s bottleneck-rank time; 0.017 ms sample rank stagger |
 | Wider graph capture | Repeated TP8 runs | Residual imbalance reduced to 6-12%; 130-160 ms stalls removed |
 | Grouped-GEMM tuning | Kernel dispatch and hot shapes | Better gfx950 tile/stage choices; quantifying the standalone full-sweep contribution requires raw ablation data |
-| Swizzle gate | 28 TP4/TP8 cells | Strided layout won 23 cells; up to 19% on selected 1K/1K cells |
-| Full stack | 32 sweep cells with a published counterpart | 1.63x decode-heavy geomean; 1.53x prefill-heavy geomean; up to 2.3-2.4x on individual cells |
+| Swizzle gate | 28 TP4/TP8 test configs | Strided layout won 23 test configs; up to 19% on selected 1K/1K test configs |
+| Full stack | The 32 test configs that the published baseline covers | 1.63x decode-heavy geomean; 1.48x prefill-heavy geomean; up to 2.3-2.4x on individual test configs |
 
 ---
 
 ## End-to-end results
 
-We evaluated TP1, TP2, TP4, and TP8 over concurrency 4-256 for two request shapes, producing 56 matched cells. Every run started from a cold cache with matched input and output lengths.
+A test config is one combination of TP degree, concurrency, and request shape. We evaluated TP1, TP2, TP4, and TP8 over seven concurrency levels from 4 to 256 for two request shapes, which gives 56 test configs. Every run started from a cold cache with matched input and output lengths.
 
-Against the previously published MI355X-vLLM results, over the 32 cells that have a published counterpart, the optimized stack delivered the following results (Figure 7):
+The baseline is the set of MI355X vLLM results that the InferenceX dashboard published before this work. It has results for 32 of our 56 test configs: 12 at TP1, 10 at TP4, 10 at TP8, and none at TP2. The geometric means cover these 32 test configs, 16 for each request shape. Against that baseline, the optimized stack delivered the following results (Figure 7):
 
 - **1.63x geometric-mean throughput improvement** on decode-heavy 1K/1K traffic;
-- **1.53x geometric-mean throughput improvement** on prefill-heavy 8K/1K traffic;
-- **2.3-2.4x** on the best individual cells.
+- **1.48x geometric-mean throughput improvement** on prefill-heavy 8K/1K traffic;
+- **2.3-2.4x** on the best individual test configs.
 
 These are full-stack results. They combine more complete graph capture, stable AITER paths, grouped-GEMM tuning, correctness hardening, and TP-aware layout selection.
 
 <p align="center"><img src="/assets/figures/2026-11-02-when-the-trace-blamed-all-reduce/fig_boost.png" alt="Final full-stack throughput speedup over the previously published MI355X-vLLM baseline" width="80%"></p>
 
-*Figure 7: Final full-stack speedup over the previously published MI355X-vLLM snapshot on matched cells. Dark bars show the geometric mean across cells; light bars show the best individual cell. This chart summarizes the outcome of the complete stack and does not attribute the gain to individual changes.*
+*Figure 7: Final full-stack speedup over the previously published MI355X-vLLM snapshot on matched test configs. In the chart, a cell is one test config. Dark bars show the geometric mean across test configs; light bars show the best individual test config. This chart summarizes the outcome of the complete stack and does not attribute the gain to individual changes.*
 
 
 ### Accuracy
 
-<!-- Under the same evaluation configuration, the optimized serving path showed no accuracy regression relative to the unoptimized path. -->
 AMD's optimized serving path delivered higher performance while maintaining accuracy comparable to the baseline configuration under the same evaluation conditions.
 
 We publish the evaluation manifest instead of only a headline score. Reproducing a GSM8K result requires the evaluator, metric definition, decoding parameters, and sample count:
@@ -289,7 +288,7 @@ The sequence matters more than any single kernel change.
 - **One kernel can need opposite fixes.** The expert GEMM reached 76% of the memory roofline in decode and only 24% of the compute roofline in prefill. Decode needs fewer bytes. Prefill needs better tile and pipeline choices.
 - **A layout that wins at one TP degree can lose at the next.** At TP8, K = 360. The swizzled layout pads 152 elements of every pass, and the strided layout pads 24.
 
-The combined vLLM and AITER changes improved the MI355X serving sweep by 1.63x geometric mean on decode-heavy traffic and 1.53x on prefill-heavy traffic, with all changes upstreamed or represented by upstream work. More importantly, the investigation left one lesson for the next model, the next kernel, and the next accelerator:
+The combined vLLM and AITER changes improved the MI355X serving sweep by 1.63x geometric mean on decode-heavy traffic and 1.48x on prefill-heavy traffic, with all changes upstreamed or represented by upstream work. More importantly, the investigation left one lesson for the next model, the next kernel, and the next accelerator:
 
 > **A trace shows the measured time. A roofline shows what the kernel should cost. The gap is where the real bottleneck hides.**
 
@@ -317,7 +316,7 @@ These numbers come from the [InferenceX dashboard](https://inferencex.semianalys
 
 <p align="center"><img src="/assets/figures/2026-11-02-when-the-trace-blamed-all-reduce/pareto_combined_1K1K.png" alt="Dated cross-platform throughput-per-GPU versus interactivity snapshot for 1K input and 1K output" width="80%"></p>
 
-*Figure 8: Decode-heavy 1K/1K snapshot. The connected lines show the reported nondominated frontier; faint points show the remaining measured cells. The small numerals identify tensor-parallel degree. Interactivity is expressed as tokens/s/user, derived from median TPOT. Per-GPU normalization is useful for this plot but is not a complete node-cost comparison.*
+*Figure 8: Decode-heavy 1K/1K snapshot. The connected lines show the reported nondominated frontier; faint points show the remaining measured test configs. The small numerals identify tensor-parallel degree. Interactivity is expressed as tokens/s/user, derived from median TPOT. Per-GPU normalization is useful for this plot but is not a complete node-cost comparison.*
 
 <p align="center"><img src="/assets/figures/2026-11-02-when-the-trace-blamed-all-reduce/pareto_combined_8K1K.png" alt="Dated cross-platform throughput-per-GPU versus interactivity snapshot for 8K input and 1K output" width="80%"></p>
 
@@ -356,4 +355,4 @@ Measurements were run on an AMD Instinct™ MI355X platform using the configurat
 
 Ubuntu 22.04.5 LTS, ROCm/HIP runtime 7.2.53211, vLLM 0.23.1rc1.dev1120+g0f0f28b53, PyTorch 2.11.0+gitd0c8b1f, Transformers 5.13.1, Python 3.12.13, AITER 0.1.16, Triton 3.6.0.
 
-Results apply to the hardware, software, model, request shapes, tensor-parallel degrees, and measurement procedures described here. Differences in server configuration, firmware, framework and vLLM versions, kernel selection, clocks, drivers, optimizations, or concurrent system activity can materially change performance. Cross-platform numbers are dated snapshots and should not be generalized beyond the matched cells and software versions disclosed with the final dataset.
+Results apply to the hardware, software, model, request shapes, tensor-parallel degrees, and measurement procedures described here. Differences in server configuration, firmware, framework and vLLM versions, kernel selection, clocks, drivers, optimizations, or concurrent system activity can materially change performance. Cross-platform numbers are dated snapshots and should not be generalized beyond the matched test configs and software versions disclosed with the final dataset.
