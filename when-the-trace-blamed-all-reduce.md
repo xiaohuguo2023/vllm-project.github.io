@@ -13,15 +13,13 @@ tags:
   - moe
 ---
 
-We almost rewrote the all-reduce in vLLM. A TP8 `rocprof` trace showed QuickReduce in about half of the prefill time, so the collective looked like the main bottleneck. One calculation stopped us. The data transfer could take roughly 0.16-0.26 ms, and the trace showed a 7.81 ms delay between ranks. The collective was not slow. It was waiting.
+We nearly rewrote the all-reduce implementation in vLLM when a TP8 `rocprof` trace showed that QuickReduce cost nearly half of the prefill time, making it appear to be the main bottleneck. However, based on roofline analysis, one calculation stopped us: the data transfer should take only 0.16–0.26 ms, while the trace showed a 7.81 ms delay between ranks. This suggested that the collective was not slow, but was spending most of the time waiting.
 
-A profiler shows where the time went. It does not show why. This post follows that gap from the trace to the real causes.
+The delay actually originated on the host side. Incomplete HIP graph capture and CPU contention caused the GPUs to remain idle for 130–160 ms at a time. After resolving this issue, a new profile revealed the actual GPU bottleneck: the W4A8 grouped MoE GEMM. Roofline analysis then helped identify the key optimization opportunities for both decode and prefill.
 
-The wait came from the host. Incomplete HIP graph capture and CPU contention left the GPUs idle for 130-160 ms at a time. With that fixed, a new profile showed the real GPU bottleneck: the W4A8 grouped MoE GEMM. Roofline analysis then showed what to tune for decode and what to tune for prefill.
+Over the 32 benchmark cells that have a published baseline, the combined optimizations improved geometric-mean throughput by 1.63× for decode-heavy workloads and 1.53× for prefill-heavy workloads.
 
-Over the 32 benchmark cells that have a published baseline, the complete set of changes improved geometric-mean throughput by 1.63x for decode-heavy traffic and 1.53x for prefill-heavy traffic.
-
-The lesson applies beyond this model. A trace shows the time that was measured for each kernel. A kernel that synchronizes with other work also collects the time that it waits, so its measured cost can hide the real bottleneck. Roofline analysis gives what the kernel should cost: the input shape gives the data volume, and the data volume and the bandwidth give the time. The gap between the measured time and that time is waiting, and its cause is somewhere else.
+The lesson extends beyond this model. A profiler shows where the time is spent, but it does not show why. This post demonstrates how we bridge the gap between the profiling trace and the real causes through roof analysis.
 
 > [!NOTE]
 > **Why gpt-oss-120b?** This post is a systems case study, not a model recommendation. We use gpt-oss-120b because one workload exposes several common inference bottlenecks at once: low-intensity decode GEMMs, high-intensity prefill GEMMs, many small tensor-parallel collectives, shape-dependent graph capture, and small-K scaling at higher tensor parallelism. The method is meant to transfer to other models and accelerators.
