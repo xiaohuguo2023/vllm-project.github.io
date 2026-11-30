@@ -245,21 +245,6 @@ We do not use this score as a headline result. It is a regression guard on the s
 
 ---
 
-## What generalizes, and what does not
-
-| General method | Case-specific detail |
-|---|---|
-| Check profiler attribution against a physical bound | 8 TB/s HBM and 5 PFLOP/s W4A8 roof on MI355X |
-| Use an alpha-beta model for collectives | QuickReduce thresholds and TP8 two-stage behavior |
-| Compare GPU time with end-to-end time | `_fused_add_rmsnorm_pad` and this graph-capture window |
-| Repeat identical runs under controlled CPU placement | The particular noisy-neighbor event in this system |
-| Re-profile after every major fix | The exact sequence: communication -> graph capture -> AITER -> MoE GEMM -> swizzle |
-| Treat prefill and decode as different operating regimes | gpt-oss top-4, 128-expert W4A8 shapes |
-| Re-evaluate kernel layouts when TP changes shape | K=720 at TP4 and K=360 at TP8 |
-| Separate correctness fixes from performance claims | The padded-N output allocation bug |
-
----
-
 ## Serving recipe
 
 The following command reproduces the optimized serving path used for these measurements. Because nightly images change, pin the image digest and source commit SHAs when publishing results.
@@ -302,6 +287,8 @@ The sequence matters more than any single kernel change.
 - **Performance bounds tell us whether that attribution can explain the runtime.**
 - **Controlled experiments establish the cause.**
 - **Re-profiling reveals the next bottleneck.**
+- **One kernel can need opposite fixes.** The expert GEMM reached 76% of the memory roofline in decode and only 24% of the compute roofline in prefill. Decode needs fewer bytes. Prefill needs better tile and pipeline choices.
+- **A layout that wins at one TP degree can lose at the next.** At TP8, K = 360. The swizzled layout pads 152 elements of every pass, and the strided layout pads 24.
 
 The combined vLLM and AITER changes improved the MI355X serving sweep by 1.63x geometric mean on decode-heavy traffic and 1.53x on prefill-heavy traffic, with all changes upstreamed or represented by upstream work. More importantly, the investigation left one lesson for the next model, the next kernel, and the next accelerator:
 
