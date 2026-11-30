@@ -19,7 +19,7 @@ The delay actually originated on the host side. Incomplete HIP graph capture and
 
 Over the 32 benchmark cells that have a published baseline, the combined optimizations improved geometric-mean throughput by 1.63× for decode-heavy workloads and 1.53× for prefill-heavy workloads.
 
-The lesson extends beyond this model. A profiler shows where the time is spent, but it does not show why. This post demonstrates how we bridge the gap between the profiling trace and the real causes through roof analysis.
+The lesson extends beyond this model. A profiling trace shows where the time is spent, but it does not show why. This post demonstrates how we bridge the gap between the profiling trace and the real causes through roof analysis.
 
 > [!NOTE]
 > **Why gpt-oss-120b?** This post is a systems case study, not a model recommendation. We use gpt-oss-120b because one workload exposes several common inference bottlenecks at once: low-intensity decode GEMMs, high-intensity prefill GEMMs, many small tensor-parallel collectives, shape-dependent graph capture, and small-K scaling at higher tensor parallelism. The method is meant to transfer to other models and accelerators.
