@@ -298,7 +298,7 @@ The combined vLLM and AITER changes improved the MI355X serving sweep by 1.63x g
 
 For context only, we place the optimized MI355X results beside dated B200 vLLM and TensorRT-LLM snapshots of the same model. These are not matched runs: the snapshots were collected separately, on different hardware, under an older software stack, as the versions below show. Read them as a dated reference point rather than a controlled comparison.
 
-On decode-heavy 1K/1K traffic, the reported peak per-GPU throughputs were:
+On 1K/1K traffic, the reported peak per-GPU throughputs were:
 
 - MI355X: **36.5k token/s/GPU**
 - B200 with vLLM: **18.3k token/s/GPU**
