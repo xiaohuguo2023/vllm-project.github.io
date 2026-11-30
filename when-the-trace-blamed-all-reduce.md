@@ -304,7 +304,7 @@ On 1K/1K traffic, the reported peak per-GPU throughputs were:
 - B200 with vLLM: **18.3k token/s/GPU**
 - B200 with TensorRT-LLM: **28.0k token/s/GPU**
 
-On prefill-heavy 8K/1K traffic:
+On 8K/1K traffic:
 
 - MI355X: **50.1k token/s/GPU**
 - B200 with vLLM: **51.5k token/s/GPU**
