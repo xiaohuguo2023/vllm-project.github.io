@@ -310,7 +310,9 @@ On 8K/1K traffic:
 - B200 with vLLM: **51.5k token/s/GPU**
 - MI355X was **0.81x** the reported B200 TensorRT-LLM result.
 
-On decode-heavy 1K/1K inference workloads, AMD Instinct™ MI355X delivered up to 36.5K tokens/s/GPU, up to 2.0× the reported NVIDIA B200 vLLM result and up to 30% higher than the reported NVIDIA B200 TensorRT-LLM result. These numbers come from the [InferenceX dashboard](https://inferencex.semianalysis.com/) configurations `gptoss-fp4-mi355x-vllm`, `gptoss-fp4-b200-vllm`, and `gptoss-fp4-b200-trt`. They used vLLM 0.22.0 and TensorRT-LLM 1.3.0rc14 and were last published on 2026-07-06.
+On decode-heavy 1K/1K inference workloads, AMD Instinct™ MI355X delivered up to 36.5K tokens/s/GPU, up to 2.0× the reported NVIDIA B200 vLLM result and up to 30% higher than the reported NVIDIA B200 TensorRT-LLM result. On prefill-heavy 8K/1K inference workloads, AMD Instinct™ MI355X achieved up to 50.1K tokens/s/GPU, delivering nearly equivalent throughput to reported NVIDIA B200 vLLM results in the tested configuration.
+
+These numbers come from the [InferenceX dashboard](https://inferencex.semianalysis.com/) configurations `gptoss-fp4-mi355x-vllm`, `gptoss-fp4-b200-vllm`, and `gptoss-fp4-b200-trt`. They used vLLM 0.22.0 and TensorRT-LLM 1.3.0rc14 and were last published on 2026-07-06.
 
 <p align="center"><img src="/assets/figures/2026-11-02-when-the-trace-blamed-all-reduce/pareto_combined_1K1K.png" alt="Dated cross-platform throughput-per-GPU versus interactivity snapshot for 1K input and 1K output" width="80%"></p>
 
